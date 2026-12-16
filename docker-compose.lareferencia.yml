@@ -1,0 +1,853 @@
+# =============================================================================
+# OpenCDMP - LA Referencia
+#
+# Basado en el ejemplo oficial OpenCDMP/docker-deployment (release 2.0.3):
+# une docker-compose.yml y docker-compose.override.yml en un solo archivo.
+#
+# Todo lo propio de cada instalación (dirección pública, puertos, versiones,
+# usuarios, contraseñas, correo, Dataverse, DSpace) sale de .env. Este archivo no cambia
+# entre servidores.
+#
+# Pensado para funcionar detrás de un proxy inverso externo que termina HTTPS
+# (BunkerWeb, Nginx Proxy Manager, Traefik...). Ese proxy envía todo el tráfico
+# de https://${OPENCDMP_HOST} a http://<PROXY_BIND_IP>:<PROXY_APP_PORT>.
+#
+# Uso: .env define COMPOSE_FILE=docker-compose.lareferencia.yml, así que basta
+#   docker compose up -d
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Bloques reutilizables
+# -----------------------------------------------------------------------------
+
+# Rotación de los logs de consola de Docker (sin esto crecen sin límite).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+# Health check de los servicios Java (API y plugins).
+x-java-healthcheck: &java-healthcheck
+  test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep UP || exit 1"]
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 120s
+
+# Los servicios que validan tokens tienen que llegar a Keycloak por la misma
+# URL pública que el navegador (https://${OPENCDMP_HOST}/auth/...), es decir,
+# a través del proxy inverso externo. REVERSE_PROXY_IP dice dónde está:
+# host-gateway = el propio servidor; si no, la IP del proxy.
+x-public-host: &public-host
+  - "${OPENCDMP_HOST:?}:${REVERSE_PROXY_IP:?}"
+
+services:
+############################## PROXY ########################################
+  opencdmp.proxy:
+    container_name: opencdmp.proxy
+    image: nginx:${PROXY_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.frontend:
+        condition: service_started
+      opencdmp.backend:
+        condition: service_started
+      opencdmp.notification:
+        condition: service_started
+      opencdmp.annotation:
+        condition: service_started
+    ports:
+      # Solo el proxy inverso externo debe llegar aquí: ver PROXY_BIND_IP en .env.
+      - "${PROXY_BIND_IP:?}:${PROXY_APP_PORT:?}:8180"
+    environment:
+      PROXY_CLIENT_MAX_BODY_SIZE: ${PROXY_CLIENT_MAX_BODY_SIZE:-1150m}
+      # Al arrancar, la imagen copia las plantillas a conf.d sustituyendo solo las
+      # variables que empiezan por PROXY_ (no toca las de nginx, como $host).
+      NGINX_ENVSUBST_FILTER: ^PROXY_
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${CONFIG_FILES_PATH:?}/proxy/ProxyNginx-prod.conf:/etc/nginx/templates/default.conf.template:ro
+      - ${LOG_FILES_PATH:?}/proxy:/tmp/logs
+    networks:
+      - opencdmp-proxy-network
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '1'
+        reservations:
+          memory: 128M
+          cpus: '0.5'
+    memswap_limit: 512M
+
+############################## OPENCDMP APP #################################
+  opencdmp.frontend:
+    container_name: opencdmp.frontend
+    image: opencdmp/opencdmp-webapp:${MAIN_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.backend:
+        condition: service_started
+      opencdmp.notification:
+        condition: service_started
+      opencdmp.annotation:
+        condition: service_started
+      opencdmp.keycloak:
+        condition: service_healthy
+    expose:
+      - "8080"
+    environment:
+      WEBAPP_API_URL: ${OPENCDMP_URL:?}/api/
+      INSTALLATION_URL: ${OPENCDMP_URL:?}/
+      KEYCLOAK_ADDRESS: ${OPENCDMP_URL:?}/auth/
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:?}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:?}
+      KEYCLOAK_SCOPE: ${KEYCLOAK_SCOPE:?}
+      DEFAULT_CULTURE: ${DEFAULT_CULTURE:?}
+      LOGGING_ENABLED: ${LOGGING_ENABLED:?}
+    volumes:
+      # - ${CONFIG_FILES_PATH}/opencdmp/frontend/config-override.json:/usr/share/nginx/html/assets/config/config-override.json:ro
+      - ${CONFIG_FILES_PATH:?}/opencdmp/frontend/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${CONFIG_FILES_PATH:?}/opencdmp/frontend/WebAppNginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - opencdmp-proxy-network
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+          cpus: '1'
+        reservations:
+          memory: 1024M
+          cpus: '0.5'
+    memswap_limit: 4096M
+
+  opencdmp.backend:
+    container_name: opencdmp.backend
+    image: opencdmp/opencdmp-api:${MAIN_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.postgres:
+        condition: service_healthy
+      opencdmp.keycloak:
+        condition: service_healthy
+      opencdmp.elasticsearch.setup:
+        condition: service_completed_successfully
+      opencdmp.rabbitmq:
+        condition: service_healthy
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    # Las variables de entorno tienen prioridad sobre config/app-${PROFILE}.env.
+    environment:
+      PROFILE: ${PROFILE:?}
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+      CORS_ALLOWED_ORIGIN: ${OPENCDMP_URL:?}
+      DB_USER: ${API_DB_USER:?}
+      DB_PASS: ${API_DB_PASSWORD:?}
+      ELASTIC_PASS: ${ELASTIC_API_PASSWORD:?}
+      RABBIT_USER: ${RABBITMQ_USER:?}
+      RABBIT_PASS: ${RABBITMQ_PASSWORD:?}
+      KEYCLOAK_API_SERVER_URL: ${OPENCDMP_URL:?}/auth
+      KEYCLOAK_API_REALM: ${KEYCLOAK_REALM:?}
+      KEYCLOAK_API_CLIENT_SECRET: ${KEYCLOAK_API_CLIENT_SECRET:?}
+      KEYCLOAK_API_USERNAME: ${KEYCLOAK_API_USER:?}
+      KEYCLOAK_API_PASSWORD: ${KEYCLOAK_API_PASSWORD:?}
+      FILE_TRANSFORMER_AUTH_TOKEN_ENDPOINT: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}/protocol/openid-connect/token
+      FILE_TRANSFORMER_AUTH_CLIENT_SECRET: ${KEYCLOAK_API_CLIENT_SECRET:?}
+      DEPOSIT_AUTH_TOKEN_ENDPOINT: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}/protocol/openid-connect/token
+      DEPOSIT_AUTH_CLIENT_SECRET: ${KEYCLOAK_API_CLIENT_SECRET:?}
+      EVALUATOR_AUTH_TOKEN_ENDPOINT: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}/protocol/openid-connect/token
+      EVALUATOR_AUTH_CLIENT_SECRET: ${KEYCLOAK_API_CLIENT_SECRET:?}
+      TENANT_CONFIG_ENCRYPTION_AES_KEY: ${TENANT_CONFIG_ENCRYPTION_AES_KEY:?}
+      TENANT_CONFIG_ENCRYPTION_AES_IV: ${TENANT_CONFIG_ENCRYPTION_AES_IV:?}
+      CONTACT_SUPPORT_EMAIL_ADDRESS: ${CONTACT_SUPPORT_EMAIL_ADDRESS}
+      LOCALE_TIMEZONE: ${LOCALE_TIMEZONE:?}
+      LOCALE_LANGUAGE: ${LOCALE_LANGUAGE:?}
+      LOCALE_CULTURE: ${LOCALE_CULTURE:?}
+      SWAGGER_SERVER_URL: ${OPENCDMP_URL:?}
+      SWAGGER_AUTH_REDIRECT_URL: ${OPENCDMP_URL:?}/api/swagger-ui/oauth2-redirect.html
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
+      UPDATE_CHECK_ENABLED: ${UPDATE_CHECK_ENABLED:-false}
+      MULTIPART_MAX_FILE_SIZE: ${MULTIPART_MAX_FILE_SIZE:-100MB}
+      MULTIPART_MAX_REQUEST_SIZE: ${MULTIPART_MAX_REQUEST_SIZE:-100MB}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/backend/config:/config:ro
+      - ${CONFIG_FILES_PATH:?}/opencdmp/backend/material:/material
+      - ${STORAGE_PATH:?}/opencdmp/backend:/storage
+      - ${LOG_FILES_PATH:?}/opencdmp/backend:/logs
+    networks:
+      - opencdmp-proxy-network
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+          cpus: '1'
+        reservations:
+          memory: 1024M
+          cpus: '0.5'
+    memswap_limit: 4096M
+
+  opencdmp.notification:
+    container_name: opencdmp.notification
+    image: citesa/java-pomolo-notification-api:${NOTIFICATION_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.postgres:
+        condition: service_healthy
+      opencdmp.keycloak:
+        condition: service_healthy
+      opencdmp.rabbitmq:
+        condition: service_healthy
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    environment:
+      PROFILE: ${PROFILE:?}
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+      CORS_ALLOWED_ORIGIN: ${OPENCDMP_URL:?}
+      # Lo usa notification-${PROFILE}.yml para los enlaces de los correos.
+      OPENCDMP_URL: ${OPENCDMP_URL:?}
+      # Mismo usuario que la API: la API crea todas las tablas de la base
+      # "opencdmp", también las ntf_* y ant_* de notification y annotation.
+      DB_USER: ${API_DB_USER:?}
+      DB_PASSWORD: ${API_DB_PASSWORD:?}
+      RABBIT_USER: ${RABBITMQ_USER:?}
+      RABBIT_PASS: ${RABBITMQ_PASSWORD:?}
+      # El servicio no arranca si falta alguna MAIL_*; vacías está permitido.
+      MAIL_HOST: ${MAIL_HOST}
+      MAIL_PORT: ${MAIL_PORT}
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_AUTH: ${MAIL_AUTH}
+      MAIL_TLS: ${MAIL_TLS}
+      MAIL_ADDRESS: ${MAIL_ADDRESS}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/notification/config:/config:ro
+      - ${CONFIG_FILES_PATH:?}/opencdmp/notification/messages:/messages:ro
+      - ${CONFIG_FILES_PATH:?}/opencdmp/notification/notification_templates:/notification_templates:ro
+      - ${LOG_FILES_PATH:?}/opencdmp/notification:/logs
+    networks:
+      - opencdmp-proxy-network
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+          cpus: '1'
+        reservations:
+          memory: 512M
+          cpus: '0.5'
+    memswap_limit: 2048M
+
+  opencdmp.annotation:
+    container_name: opencdmp.annotation
+    image: citesa/java-pomolo-annotation-api:${ANNOTATION_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.postgres:
+        condition: service_healthy
+      opencdmp.keycloak:
+        condition: service_healthy
+      opencdmp.rabbitmq:
+        condition: service_healthy
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    environment:
+      PROFILE: ${PROFILE:?}
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+      CORS_ALLOWED_ORIGIN: ${OPENCDMP_URL:?}
+      # Mismo usuario que la API: la API crea todas las tablas de la base
+      # "opencdmp", también las ntf_* y ant_* de notification y annotation.
+      DB_USER: ${API_DB_USER:?}
+      DB_PASSWORD: ${API_DB_PASSWORD:?}
+      RABBIT_USER: ${RABBITMQ_USER:?}
+      RABBIT_PASS: ${RABBITMQ_PASSWORD:?}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/annotation/config:/config:ro
+      - ${CONFIG_FILES_PATH:?}/opencdmp/annotation/messages:/messages:ro
+      - ${LOG_FILES_PATH:?}/opencdmp/annotation:/logs
+    networks:
+      - opencdmp-proxy-network
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+          cpus: '1'
+        reservations:
+          memory: 512M
+          cpus: '0.5'
+    memswap_limit: 2048M
+
+############################## FILE TRANSFORMERS ############################
+# Los plugins escuchan en el puerto interno 8080: deposit/evaluator/
+# file-transformer-${PROFILE}.yml del backend los registran con esa dirección.
+  opencdmp.file.transformer.docx:
+    container_name: opencdmp.file.transformer.docx
+    image: opencdmp/file-transformer-docx:${DOCX_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.backend:
+        condition: service_started
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    environment:
+      PROFILE: ${PROFILE:?}
+      SERVER_PORT: "8080"
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/file-transformer-docx/config:/config:ro
+      - ${LOG_FILES_PATH:?}/opencdmp/file-transformer-docx:/logs
+    networks:
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '1'
+        reservations:
+          memory: 128M
+          cpus: '0.5'
+    memswap_limit: 512M
+
+  opencdmp.file.transformer.rdajson:
+    container_name: opencdmp.file.transformer.rdajson
+    image: opencdmp/file-transformer-rda-json:${JSON_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.backend:
+        condition: service_started
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    environment:
+      PROFILE: ${PROFILE:?}
+      SERVER_PORT: "8080"
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/file-transformer-rda-json/config:/config:ro
+      - ${CONFIG_FILES_PATH:?}/opencdmp/file-transformer-rda-json/internal:/internal:ro
+      - ${LOG_FILES_PATH:?}/opencdmp/file-transformer-rda-json:/logs
+    networks:
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '1'
+        reservations:
+          memory: 128M
+          cpus: '0.5'
+    memswap_limit: 512M
+
+############################## EVALUATOR ####################################
+  opencdmp.evaluator:
+    container_name: opencdmp.evaluator
+    image: opencdmp/evaluator-rda-madmp:${EVALUATOR_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.backend:
+        condition: service_started
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    environment:
+      PROFILE: ${PROFILE:?}
+      SERVER_PORT: "8080"
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/evaluator-rda-madmp/config:/config:ro
+      - ${LOG_FILES_PATH:?}/opencdmp/evaluator-rda-madmp:/logs
+    networks:
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '1'
+        reservations:
+          memory: 128M
+          cpus: '0.5'
+    memswap_limit: 512M
+
+############################## ZENODO (desactivado) ##########################
+# Desactivado: en esta instalación se deposita en Dataverse. Para volver a usarlo,
+# quita los "#" de este bloque, de su sección en .env y de su entrada en
+# config-files/opencdmp/backend/config/deposit-prod.yml.
+#  opencdmp.zenodo:
+#    container_name: opencdmp.zenodo
+#    image: opencdmp/repository-deposit-zenodo:${ZENODO_APP_TAG:?}
+#    restart: unless-stopped
+#    logging: *logging
+#    depends_on:
+#      opencdmp.backend:
+#        condition: service_started
+#    expose:
+#      - "8080"
+#    extra_hosts: *public-host
+#    environment:
+#      PROFILE: ${PROFILE:?}
+#      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+#      # Los registros depositados enlazan a <OPENCDMP_DOMAIN>explore-plans/...
+#      OPENCDMP_DOMAIN: ${OPENCDMP_URL:?}/
+#      DEPOSIT_ZENODO_URL: ${ZENODO_URL:?}/api/
+#      DEPOSIT_ZENODO_RECORD_URL: ${ZENODO_URL:?}/doi/{doi_id}
+#      DEPOSIT_ZENODO_AUTHORIZATION_URL: ${ZENODO_URL:?}/oauth/authorize
+#      DEPOSIT_ZENODO_ACCESS_TOKEN_URL: ${ZENODO_URL:?}/oauth/token
+#      DEPOSIT_ZENODO_ACCESS_TOKEN: ${DEPOSIT_ZENODO_ACCESS_TOKEN}
+#      DEPOSIT_ZENODO_CLIENT_ID: ${DEPOSIT_ZENODO_CLIENT_ID}
+#      DEPOSIT_ZENODO_CLIENT_SECRET: ${DEPOSIT_ZENODO_CLIENT_SECRET}
+#      # "callaback" está así en OpenCDMP: no corregir.
+#      DEPOSIT_ZENODO_REDIRECT_URL: ${OPENCDMP_URL:?}/deposit/oauth2/code-callaback
+#      DEPOSIT_ZENODO_COMMUNITY_ID: ${DEPOSIT_ZENODO_COMMUNITY_ID}
+#      DEPOSIT_ZENODO_AFFILIATION: ${DEPOSIT_ZENODO_AFFILIATION}
+#    volumes:
+#      - ${CONFIG_FILES_PATH:?}/opencdmp/zenodo/config:/config:ro
+#      - ${LOG_FILES_PATH:?}/opencdmp/zenodo:/logs
+#    networks:
+#      - opencdmp-backend-network
+#    healthcheck: *java-healthcheck
+#    deploy:
+#      resources:
+#        limits:
+#          memory: 256M
+#          cpus: '1'
+#        reservations:
+#          memory: 128M
+#          cpus: '0.5'
+#    memswap_limit: 512M
+
+############################## DATAVERSE ####################################
+  opencdmp.dataverse:
+    container_name: opencdmp.dataverse
+    image: opencdmp/repository-deposit-dataverse:${DATAVERSE_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.backend:
+        condition: service_started
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    environment:
+      PROFILE: ${PROFILE:?}
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+      # Los datasets depositados enlazan a <OPENCDMP_DOMAIN>explore-plans/...
+      OPENCDMP_DOMAIN: ${OPENCDMP_URL:?}/
+      DEPOSIT_DATAVERSE_URL: ${DATAVERSE_URL}/api/
+      DEPOSIT_DATAVERSE_RECORD_URL: ${DATAVERSE_URL}/dataset.xhtml?persistentId={doi_id}
+      DEPOSIT_DATAVERSE_ACCESS_TOKEN: ${DEPOSIT_DATAVERSE_ACCESS_TOKEN}
+      DEPOSIT_DATAVERSE_HOST: ${DEPOSIT_DATAVERSE_HOST}
+      DEPOSIT_DATAVERSE_DEFAULT_SUBJECT: ${DEPOSIT_DATAVERSE_DEFAULT_SUBJECT}
+      DEPOSIT_DATAVERSE_DATASET_TYPE: ${DEPOSIT_DATAVERSE_DATASET_TYPE}
+      DEPOSIT_DATAVERSE_SPECIFIED_METADATA_LANGUAGE: ${DEPOSIT_DATAVERSE_SPECIFIED_METADATA_LANGUAGE}
+      # La imagen no arranca sin esta variable. Solo se escribe ahí con almacenamiento
+      # compartido (DEPOSIT_DATAVERSE_USE_SHARED_STORAGE, desactivado por defecto).
+      STORAGE_PATH: /tmp/opencdmp
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/dataverse/config:/config:ro
+      - ${LOG_FILES_PATH:?}/opencdmp/dataverse:/logs
+    networks:
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '1'
+        reservations:
+          memory: 128M
+          cpus: '0.5'
+    memswap_limit: 512M
+
+############################## DSPACE #######################################
+  opencdmp.dspace:
+    container_name: opencdmp.dspace
+    image: opencdmp/repository-deposit-dspace:${DSPACE_APP_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.backend:
+        condition: service_started
+    expose:
+      - "8080"
+    extra_hosts: *public-host
+    environment:
+      PROFILE: ${PROFILE:?}
+      IDP_ISSUER_URI: ${OPENCDMP_URL:?}/auth/realms/${KEYCLOAK_REALM:?}
+      # Los ítems depositados enlazan a <OPENCDMP_DOMAIN>explore-plans/...
+      OPENCDMP_DOMAIN: ${OPENCDMP_URL:?}/
+      DEPOSIT_DSPACE_URL: ${DSPACE_SERVER_URL}/api/
+      DEPOSIT_DSPACE_RECORD_URL: ${DSPACE_UI_URL}/handle/{doi_id}
+      DEPOSIT_DSPACE_USERNAME: ${DEPOSIT_DSPACE_USERNAME}
+      DEPOSIT_DSPACE_PASSWORD: ${DEPOSIT_DSPACE_PASSWORD}
+      DEPOSIT_DSPACE_COLLECTION_ID: ${DEPOSIT_DSPACE_COLLECTION_ID}
+      # Vacío en .env = Dataset (una variable vacía anularía el valor por defecto del plugin).
+      DEPOSIT_DSPACE_TYPE: ${DEPOSIT_DSPACE_TYPE:-Dataset}
+      # La imagen no arranca sin esta variable. Solo se escribe ahí con almacenamiento
+      # compartido (DEPOSIT_DSPACE_USE_SHARED_STORAGE, desactivado por defecto).
+      STORAGE_PATH: /tmp/opencdmp
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/opencdmp/dspace/config:/config:ro
+      - ${LOG_FILES_PATH:?}/opencdmp/dspace:/logs
+    networks:
+      - opencdmp-backend-network
+    healthcheck: *java-healthcheck
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '1'
+        reservations:
+          memory: 128M
+          cpus: '0.5'
+    memswap_limit: 512M
+
+############################## INIT #########################################
+  # Docker crea como root las carpetas que faltan; Elasticsearch (1000:0) y
+  # Keycloak (1000) no podrían escribir en ellas.
+  opencdmp.init:
+    container_name: opencdmp.init
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELK_TAG:?}
+    user: "0"
+    volumes:
+      - ${STORAGE_PATH:?}:/storage
+      - ${LOG_FILES_PATH:?}:/logs
+    command: >
+      bash -c '
+        mkdir -p /storage/elasticsearch/plugins /logs/elasticsearch /logs/keycloak;
+        chown -R 1000:0 /storage/elasticsearch /logs/elasticsearch;
+        chown -R 1000 /logs/keycloak;
+      '
+
+############################## POSTGRES #####################################
+  opencdmp.postgres:
+    container_name: opencdmp.postgres
+    image: postgres:${POSTGRES_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      # Para config-files/postgres/init-scripts-prod/00-db-init.sh, que crea los
+      # usuarios y las bases. Solo se usan al crear la base por primera vez.
+      KC_DB_USER: ${KC_DB_USER:?}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?}
+      API_DB_USER: ${API_DB_USER:?}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:?}
+    ports:
+      # Acceso local para administración y copias de seguridad.
+      - "${POSTGRES_BIND_IP:?}:${POSTGRES_PORT:?}:5432"
+    volumes:
+      - ${STORAGE_PATH:?}/postgres/data:/var/lib/postgresql/data
+      - ${CONFIG_FILES_PATH:?}/postgres/init-scripts-prod:/docker-entrypoint-initdb.d:ro
+    networks:
+      - opencdmp-backend-network
+    healthcheck:
+      # -h 127.0.0.1: solo da "sano" cuando escucha en la red. Durante el primer
+      # arranque la imagen usa un Postgres temporal que solo atiende por socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d opencdmp"]
+      interval: 15s
+      timeout: 60s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+          cpus: '1'
+        reservations:
+          memory: 1024M
+          cpus: '0.5'
+    memswap_limit: 4096M
+
+############################## ELASTICSEARCH ################################
+  opencdmp.elasticsearch.setup:
+    container_name: opencdmp.elasticsearch.setup
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELK_TAG:?}
+    user: "0"
+    depends_on:
+      opencdmp.elasticsearch:
+        condition: service_healthy
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?}
+      ELASTIC_API_PASSWORD: ${ELASTIC_API_PASSWORD:?}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/elk/elasticsearch/index_init-prod.sh:/usr/share/elasticsearch/config/index_init.sh:ro
+    command: >
+      bash -c '
+        echo "Waiting for Elasticsearch availability";
+        until curl -s http://opencdmp.elasticsearch:9200 | grep -q "missing authentication credentials"; do sleep 10; done;
+        sed "s/\r$$//" /usr/share/elasticsearch/config/index_init.sh | bash;
+        echo "All done!";
+      '
+    networks:
+      - opencdmp-backend-network
+
+  opencdmp.elasticsearch:
+    container_name: opencdmp.elasticsearch
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELK_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.init:
+        condition: service_completed_successfully
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?}
+      # La mitad del límite de memoria; Elasticsearch usa el resto fuera del heap.
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:?}
+    # El backend necesita analysis-icu: se instala en el primer arranque.
+    command: >
+      bash -c '
+        bin/elasticsearch-plugin list | grep -q analysis-icu || bin/elasticsearch-plugin install --batch analysis-icu;
+        exec /usr/local/bin/docker-entrypoint.sh eswrapper
+      '
+    ulimits:
+      nproc: 65535
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/elk/elasticsearch/log4j2.properties:/usr/share/elasticsearch/config/log4j2.properties:ro
+      - ${CONFIG_FILES_PATH:?}/elk/elasticsearch/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
+      - ${STORAGE_PATH:?}/elasticsearch/plugins:/usr/share/elasticsearch/plugins
+      - ${STORAGE_PATH:?}/elasticsearch:/usr/share/elasticsearch/data
+      - ${LOG_FILES_PATH:?}/elasticsearch:/usr/share/elasticsearch/logs
+    expose:
+      - "9200"
+    networks:
+      - opencdmp-backend-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+          cpus: '2'
+        reservations:
+          memory: 1024M
+          cpus: '1'
+    memswap_limit: 4096M
+
+############################## KEYCLOAK #####################################
+  opencdmp.keycloak:
+    container_name: opencdmp.keycloak
+    image: quay.io/keycloak/keycloak:${KEYCLOAK_TAG:?}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      opencdmp.init:
+        condition: service_completed_successfully
+      opencdmp.postgres:
+        condition: service_healthy
+    # Modo producción. --import-realm solo importa si el realm no existe.
+    command: ["start", "--log=console,file", "--log-file=/tmp/logs/keycloak.log", "--import-realm"]
+    # Reemplaza a config-files/keycloak/keycloak.env.
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: opencdmp.postgres
+      KC_DB_PORT: "5432"
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_SCHEMA: public
+      KC_DB_USERNAME: ${KC_DB_USER:?}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD:?}
+      # Administrador temporal del realm master: solo se usa al crearlo.
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:?}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+      # Dirección pública: va en el emisor de los tokens y debe coincidir con
+      # IDP_ISSUER_URI de los servicios.
+      KC_HOSTNAME: ${OPENCDMP_URL:?}/auth/
+      KC_HOSTNAME_ADMIN: ${OPENCDMP_URL:?}/auth/
+      KC_HOSTNAME_STRICT: "true"
+      KC_HTTP_RELATIVE_PATH: /auth
+      # El proxy interno le habla por HTTP y le pasa las cabeceras X-Forwarded-*.
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
+      KC_TRANSACTION_XA_ENABLED: "false"
+      JAVA_OPTS_APPEND: -Djava.net.preferIPv4Stack=true
+      # Keycloak reemplaza los ${REALM_*} de OpenCDMP-realm-prod.json al importarlo.
+      # Solo cuenta en el primer arranque: después el realm ya existe y los
+      # cambios se hacen en la consola de administración.
+      REALM_PUBLIC_URL: ${OPENCDMP_URL:?}
+      REALM_ADMIN_EMAIL: ${OPENCDMP_ADMIN_EMAIL:?Falta OPENCDMP_ADMIN_EMAIL en .env}
+      REALM_ADMIN_PASSWORD: ${OPENCDMP_ADMIN_PASSWORD:?}
+      REALM_API_USER: ${KEYCLOAK_API_USER:?}
+      REALM_API_PASSWORD: ${KEYCLOAK_API_PASSWORD:?}
+      REALM_API_CLIENT_SECRET: ${KEYCLOAK_API_CLIENT_SECRET:?}
+      REALM_ANNOTATION_CLIENT_SECRET: ${KEYCLOAK_ANNOTATION_CLIENT_SECRET:?}
+      REALM_NOTIFICATION_CLIENT_SECRET: ${KEYCLOAK_NOTIFICATION_CLIENT_SECRET:?}
+      REALM_PLUGINS_CLIENT_SECRET: ${KEYCLOAK_PLUGINS_CLIENT_SECRET:?}
+      REALM_SMTP_HOST: ${MAIL_HOST}
+      REALM_SMTP_PORT: ${MAIL_PORT}
+      REALM_SMTP_USER: ${MAIL_USERNAME}
+      REALM_SMTP_PASSWORD: ${MAIL_PASSWORD}
+      REALM_SMTP_AUTH: ${MAIL_AUTH}
+      REALM_SMTP_STARTTLS: ${MAIL_TLS}
+      REALM_SMTP_FROM: ${MAIL_ADDRESS}
+    volumes:
+      - ${LOG_FILES_PATH:?}/keycloak:/tmp/logs
+      - ${CONFIG_FILES_PATH:?}/keycloak/imports/OpenCDMP-realm-prod.json:/opt/keycloak/data/import/OpenCDMP-realm.json:ro
+    expose:
+      - "8080"
+    # La imagen no tiene curl: se consulta el puerto de gestión con /dev/tcp.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/9000 && printf 'GET /auth/health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    networks:
+      - opencdmp-proxy-network
+      - opencdmp-backend-network
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+          cpus: '1'
+        reservations:
+          memory: 1024M
+          cpus: '0.5'
+    memswap_limit: 4096M
+
+  # Aplica en cada arranque los ajustes REALM_* del .env (registro, recuperar contraseña,
+  # idiomas) con config-files/keycloak/realm-settings-prod.sh, y termina.
+  opencdmp.keycloak.setup:
+    container_name: opencdmp.keycloak.setup
+    image: quay.io/keycloak/keycloak:${KEYCLOAK_TAG:?}
+    logging: *logging
+    depends_on:
+      opencdmp.keycloak:
+        condition: service_healthy
+    entrypoint: ["bash", "/realm-settings.sh"]
+    environment:
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:?}
+      KEYCLOAK_API_USER: ${KEYCLOAK_API_USER:?}
+      KEYCLOAK_API_PASSWORD: ${KEYCLOAK_API_PASSWORD:?}
+      KEYCLOAK_API_CLIENT_SECRET: ${KEYCLOAK_API_CLIENT_SECRET:?}
+      REALM_REGISTRATION_ALLOWED: ${REALM_REGISTRATION_ALLOWED:-false}
+      REALM_VERIFY_EMAIL: ${REALM_VERIFY_EMAIL:-false}
+      REALM_RESET_PASSWORD_ALLOWED: ${REALM_RESET_PASSWORD_ALLOWED:-true}
+      REALM_INTERNATIONALIZATION_ENABLED: ${REALM_INTERNATIONALIZATION_ENABLED:-true}
+      REALM_SUPPORTED_LOCALES: ${REALM_SUPPORTED_LOCALES:-es,pt-BR,en}
+      REALM_DEFAULT_LOCALE: ${REALM_DEFAULT_LOCALE:-es}
+    volumes:
+      - ${CONFIG_FILES_PATH:?}/keycloak/realm-settings-prod.sh:/realm-settings.sh:ro
+    networks:
+      - opencdmp-backend-network
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+
+############################## RABBITMQ #####################################
+  opencdmp.rabbitmq:
+    container_name: opencdmp.rabbitmq
+    image: rabbitmq:${RABBITMQ_TAG:?}
+    # RabbitMQ guarda sus datos en una carpeta con el nombre del host
+    # (storage/rabbitmq/rabbit@<hostname>)
+    hostname: opencdmp-rabbitmq
+    restart: unless-stopped
+    logging: *logging
+    # Reemplaza a config-files/rabbitmq/rabbitmq.env.
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+      RABBITMQ_DEFAULT_VHOST: /
+    expose:
+      - "5672"
+    volumes:
+      - ${STORAGE_PATH:?}/rabbitmq:/var/lib/rabbitmq/mnesia
+    healthcheck:
+      test: rabbitmq-diagnostics -q ping
+      interval: 30s
+      timeout: 30s
+      retries: 3
+    networks:
+      - opencdmp-backend-network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+        reservations:
+          memory: 256M
+          cpus: '0.5'
+    memswap_limit: 1024M
+
+############################## PDF SERVICE ##################################
+  opencdmp.pdf-service:
+    container_name: opencdmp.pdf-service
+    image: gotenberg/gotenberg:${PDF_SERVICE_TAG:?}
+    hostname: pdf-service
+    restart: unless-stopped
+    logging: *logging
+    expose:
+      - "3000"
+    networks:
+      - opencdmp-backend-network
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+          cpus: '1'
+        reservations:
+          memory: 1024M
+          cpus: '0.5'
+    memswap_limit: 4096M
+
+############################## MAILPIT (solo desarrollo) ######################
+# Servidor SMTP de pruebas
+# COMPOSE_PROFILES=dev
+  opencdmp.mailpit:
+    container_name: opencdmp.mailpit
+    image: axllent/mailpit:${MAILPIT_TAG}
+    profiles: ["dev"]
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      # Acepta cualquier usuario y contraseña, o ninguno, sin TLS.
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    expose:
+      - "1025"
+    ports:
+      # Página web para leer los correos.
+      - "${MAILPIT_BIND_IP:-127.0.0.1}:${MAILPIT_UI_PORT:-8025}:8025"
+    volumes:
+      - ${STORAGE_PATH:?}/mailpit:/data
+    networks:
+      - opencdmp-backend-network
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+
+networks:
+  opencdmp-proxy-network:
+  opencdmp-backend-network:

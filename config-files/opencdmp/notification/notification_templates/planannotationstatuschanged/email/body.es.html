@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Correo de OpenCDMP</title>
+        <style>
+            @media only screen and (max-width: 620px) {
+                table {
+                    width: 100%;
+                }
+                .main-btn {
+                    height: 36px;
+                }
+                .main-btn-content {
+                    margin-left: auto;
+                    margin-right: auto;
+                }
+            }
+
+            @media only screen {
+                .logo {
+                    margin-top: -2px;
+                    margin-left: -3px;
+                }
+            }
+        </style>
+    </head>
+    <body bgcolor="#f5f5f5" style="font-family:Roboto,sans-serif; background-color:#f5f5f5; color: #666666; font-size:16px; line-height: 1.4;">
+        <table align="center">
+            <tbody>
+                <tr >
+                    <td style="background-color:#ffffff;">
+                        <table cellspacing="24">
+                            <tr>
+                                <td>
+                                    <img src="https://www.lareferencia.info/assets/img/la-referencia-logo.png"
+                                        class="logo" 
+                                        width="174" 
+                                        height="40" 
+                                        alt="Logo de LA Referencia" 
+                                        title="Logo de LA Referencia" 
+                                        align="texttop"
+                                    >
+                                </td>
+                            </tr>
+                            <tr>
+                                <td>
+                                    <table>
+                                        <tr>
+                                            <td>
+                                                <span>
+                                                    Hola, <b style="color: #212121">{recipient}</b>:
+                                                </span>
+                                                <p>
+                                                    <b style="color: #212121">{reasonName}</b> cambió a <b style="color: #212121">{status}</b> el estado de un comentario en el plan <b style="color: #212121">{name}</b>.
+                                                </p>
+                                                <table cellpadding="10">
+                                                    <tr>
+                                                        <td class="main-btn" style="background-color:#266edb; border-radius:24px; box-shadow: 0px 4px 4px 0px #0000001f">
+                                                            <a class="main-btn-content" href="{installation-url}{tenant-url-path}/plans/edit/{id}/{anchor}" target="_blank" 
+                                                                style="text-decoration:none; color:white; display: block; width: max-content;"
+                                                            >
+                                                                <table>
+                                                                    <tr>
+                                                                        <td width="24" height="10"></td>
+                                                                        <td>                                                                
+                                                                            <b>Haga clic aquí para verlo</b>
+                                                                        </td>
+                                                                        <td width="24" height="10"></td>
+                                                                    </tr>
+                                                                </table>
+                                                            </a>
+                                                        </td>
+                                                    </tr>
+                                                </table>
+                                            </td>
+                                        </tr>
+                                    </table>
+                                </td>
+                            </tr>
+                            <tr>
+                                <td style=" border-top:1px solid #e5e5e5;">
+                                </td>
+                            </tr>
+                            <tr>
+                                <td style="font-size: 14px">
+                                    <span>
+                                        Este correo se generó automáticamente. Por favor, no responda a este correo.<br/>
+                                        &#169;OpenCDMP 2026. Todos los derechos reservados.
+                                    </span>
+                                </td>
+                            </tr>
+                        </table>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </body>
+</html>

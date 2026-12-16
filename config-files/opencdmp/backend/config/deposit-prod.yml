@@ -1,0 +1,32 @@
+deposit:
+  sources:
+    # Dataverse (servicio opencdmp.dataverse de docker-compose.lareferencia.yml).
+    - url: http://opencdmp.dataverse:8080
+      repositoryId: dataverse
+      pdfTransformerId: docx-file-transformer
+      rdaTransformerId: rda-file-transformer
+      issuer-url: ${DEPOSIT_AUTH_TOKEN_ENDPOINT}
+      client-id: ${DEPOSIT_AUTH_CLIENT_ID}
+      client-secret: ${DEPOSIT_AUTH_CLIENT_SECRET}
+      scope: ${DEPOSIT_AUTH_SCOPE}
+      maxInMemorySizeInBytes: 6554000
+    # DSpace (servicio opencdmp.dspace de docker-compose.lareferencia.yml).
+    - url: http://opencdmp.dspace:8080
+      repositoryId: dspace
+      pdfTransformerId: docx-file-transformer
+      rdaTransformerId: rda-file-transformer
+      issuer-url: ${DEPOSIT_AUTH_TOKEN_ENDPOINT}
+      client-id: ${DEPOSIT_AUTH_CLIENT_ID}
+      client-secret: ${DEPOSIT_AUTH_CLIENT_SECRET}
+      scope: ${DEPOSIT_AUTH_SCOPE}
+      maxInMemorySizeInBytes: 6554000
+    # Zenodo, desactivado (también su servicio en docker-compose.lareferencia.yml).
+    #- url: http://opencdmp.zenodo:8080
+    #  repositoryId: zenodo
+    #  pdfTransformerId: docx-file-transformer
+    #  rdaTransformerId: rda-file-transformer
+    #  issuer-url: ${DEPOSIT_AUTH_TOKEN_ENDPOINT}
+    #  client-id: ${DEPOSIT_AUTH_CLIENT_ID}
+    #  client-secret: ${DEPOSIT_AUTH_CLIENT_SECRET}
+    #  scope: ${DEPOSIT_AUTH_SCOPE}
+    #  maxInMemorySizeInBytes: 6554000

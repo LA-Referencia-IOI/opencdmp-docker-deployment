@@ -1,0 +1,57 @@
+# Secretos de esta instalación
+.env
+
+# Datos y logs de los contenedores
+storage/*
+!storage/.gitkeep
+logs/
+
+# Archivos temporales de editores
+*.swp
+*.swo
+*~
+
+# Configuración local de asistentes de IA
+# Claude Code
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.mcp.json
+# OpenAI Codex / ChatGPT
+.codex/
+AGENTS.md
+AGENTS.override.md
+# Gemini CLI
+.gemini/
+GEMINI.md
+# GitHub Copilot
+.github/copilot-instructions.md
+.github/instructions/
+.github/prompts/
+# Cursor
+.cursor/
+.cursorrules
+.cursorignore
+.cursorindexingignore
+# Windsurf / Codeium
+.windsurf/
+.windsurfrules
+.codeium/
+# Cline / Roo Code
+.cline/
+.clinerules
+.clinerules/
+.roo/
+.roomodes
+.rooignore
+# Continue
+.continue/
+# Aider
+.aider*
+# Amazon Q
+.amazonq/
+# JetBrains AI Assistant / Junie
+.aiassistant/
+.junie/
+# Tabnine
+.tabnine/
