@@ -139,8 +139,9 @@ Para activarlo, cambia `USE_ANTIBOT=no` por el tipo de desafío y agrega las dos
       # javascript: prueba invisible en el navegador. Otros: cookie, captcha, turnstile,
       # hcaptcha, recaptcha.
       - ${OPENCDMP_DOMAIN}_USE_ANTIBOT=javascript
-      # Sin desafío: API, Keycloak y websockets. Sus llamadas no pueden resolverlo.
-      - ${OPENCDMP_DOMAIN}_ANTIBOT_IGNORE_URI=^/api/ ^/auth/ ^/ws/
+      # Sin desafío: API, Keycloak, websockets y el logo de los correos. Sus llamadas no
+      # pueden resolverlo.
+      - ${OPENCDMP_DOMAIN}_ANTIBOT_IGNORE_URI=^/api/ ^/auth/ ^/ws/ ^/assets/images/nav-logo[.]svg
       # Sin desafío: los contenedores de OpenCDMP. La lista blanca ya los excluye; esta
       # línea los mantiene fuera aunque se quite.
       - ${OPENCDMP_DOMAIN}_ANTIBOT_IGNORE_IP=172.16.0.0/12

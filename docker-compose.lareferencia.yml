@@ -317,12 +317,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: ${DOCX_MEMORY_LIMIT:-1024M}
           cpus: '1'
         reservations:
           memory: 128M
           cpus: '0.5'
-    memswap_limit: 512M
 
   opencdmp.file.transformer.rdajson:
     container_name: opencdmp.file.transformer.rdajson
@@ -349,12 +348,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: ${JSON_MEMORY_LIMIT:-512M}
           cpus: '1'
         reservations:
           memory: 128M
           cpus: '0.5'
-    memswap_limit: 512M
 
 ############################## EVALUATOR ####################################
   opencdmp.evaluator:
@@ -381,12 +379,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: ${EVALUATOR_MEMORY_LIMIT:-512M}
           cpus: '1'
         reservations:
           memory: 128M
           cpus: '0.5'
-    memswap_limit: 512M
 
 ############################## ZENODO (desactivado) ##########################
 # Desactivado: en esta instalación se deposita en Dataverse. Para volver a usarlo,
@@ -471,12 +468,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: ${DATAVERSE_MEMORY_LIMIT:-512M}
           cpus: '1'
         reservations:
           memory: 128M
           cpus: '0.5'
-    memswap_limit: 512M
 
 ############################## DSPACE #######################################
   opencdmp.dspace:
@@ -514,12 +510,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: ${DSPACE_MEMORY_LIMIT:-512M}
           cpus: '1'
         reservations:
           memory: 128M
           cpus: '0.5'
-    memswap_limit: 512M
 
 ############################## INIT #########################################
   # Docker crea como root las carpetas que faltan; Elasticsearch (1000:0) y
@@ -805,6 +800,10 @@ services:
     hostname: pdf-service
     restart: unless-stopped
     logging: *logging
+    environment:
+      LIBREOFFICE_AUTO_START: "true"
+      LIBREOFFICE_START_TIMEOUT: ${PDF_START_TIMEOUT:-120s}
+      API_TIMEOUT: ${PDF_REQUEST_TIMEOUT:-180s}
     expose:
       - "3000"
     networks:
