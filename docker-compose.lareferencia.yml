@@ -435,7 +435,8 @@ services:
 ############################## DATAVERSE ####################################
   opencdmp.dataverse:
     container_name: opencdmp.dataverse
-    image: opencdmp/repository-deposit-dataverse:${DATAVERSE_APP_TAG:?}
+#    image: opencdmp/repository-deposit-dataverse:${DATAVERSE_APP_TAG:?}
+    image: opencdmp-local/repository-deposit-dataverse:2.0.3
     restart: unless-stopped
     logging: *logging
     depends_on:
