@@ -21,6 +21,8 @@ Cambios respecto al original:
 ├── .gitignore
 ├── docker-compose.lareferencia.yml
 ├── README-LAREFERENCIA.md
+├── docker-compose.arm.yml                 # solo ARM
+├── arm/Dockerfile                         # imágenes para ARM
 ├── docs/
 │   └── proxy-externo.md                   # Nginx Proxy Manager / Nginx
 ├── config-files/
@@ -194,6 +196,8 @@ Completa el `.env`:
 - `OPENCDMP_HOST`, `OPENCDMP_URL`, `OPENCDMP_ADMIN_EMAIL`, `CONTACT_SUPPORT_EMAIL_ADDRESS` y el correo.
 - En producción, comenta `COMPOSE_PROFILES=dev`.
 
+Para ARM, sigue los pasos de [Servidor ARM](#servidor-arm).
+Para AMD,
 ```bash
 docker compose pull
 docker compose up -d
@@ -202,6 +206,30 @@ docker compose ps -a
 
 Después, entra en `https://<OPENCDMP_HOST>` con `OPENCDMP_ADMIN_EMAIL` y
 `OPENCDMP_ADMIN_PASSWORD`. Keycloak pide cambiar la contraseña.
+
+### Servidor ARM
+
+`arm/Dockerfile` copia el jar/webapp de cada imagen oficial sobre una base ARM.
+
+1. Compruebar que el servidor sea ARM de 64 bits. 
+
+   ```bash
+   uname -m
+   ```
+
+2. En el `.env`, agregar el segundo archivo a `COMPOSE_FILE`:
+
+   ```bash
+   COMPOSE_FILE=docker-compose.lareferencia.yml:docker-compose.arm.yml
+   ```
+
+3. Construir las imágenes y levantar el proyecto:
+
+   ```bash
+   docker compose up -d --build
+   docker compose ps -a
+   ```
+
 
 ## Conectar Dataverse y DSpace
 
